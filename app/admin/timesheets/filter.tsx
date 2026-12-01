@@ -13,16 +13,20 @@ import { Card } from "@/components/ui/card";
 export function TimesheetsFilter({
   clients,
   users,
+  tasks,
   initial,
 }: {
   clients: Array<{ id: number; clientCode: string; clientName: string }>;
   users: Array<{ id: number; name: string; employeeCode: string }>;
+  tasks: Array<{ taskId: string; taskName: string; clientIds: number[] }>;
   initial: any;
 }) {
   const router = useRouter();
   const [status, setStatus] = useState(initial.status ?? "");
   const [clientId, setClientId] = useState(initial.clientId ?? "");
   const [userId, setUserId] = useState(initial.userId ?? "");
+  const [task, setTask] = useState(initial.task ?? "");
+  const clientTasks = clientId ? tasks.filter((t) => t.clientIds.includes(Number(clientId))) : tasks;
   const [from, setFrom] = useState(initial.from ?? "");
   const [to, setTo] = useState(initial.to ?? "");
   const [query, setQuery] = useState(initial.query ?? "");
@@ -32,6 +36,7 @@ export function TimesheetsFilter({
     if (status) sp.set("status", status);
     if (clientId) sp.set("clientId", clientId);
     if (userId) sp.set("userId", userId);
+    if (task) sp.set("task", task);
     if (from) sp.set("from", from);
     if (to) sp.set("to", to);
     if (query) sp.set("query", query);
@@ -39,7 +44,7 @@ export function TimesheetsFilter({
   }
 
   function clear() {
-    setStatus(""); setClientId(""); setUserId(""); setFrom(""); setTo(""); setQuery("");
+    setStatus(""); setClientId(""); setUserId(""); setTask(""); setFrom(""); setTo(""); setQuery("");
     router.push("/admin/timesheets");
   }
 
@@ -49,7 +54,7 @@ export function TimesheetsFilter({
         <Filter className="h-4 w-4 text-slate-500" />
         <span className="text-sm font-semibold text-slate-700">Filters</span>
       </div>
-      <div className="grid grid-cols-1 md:grid-cols-7 gap-3">
+      <div className="grid grid-cols-1 md:grid-cols-4 xl:grid-cols-8 gap-3">
         <div>
           <Label className="mb-1 block">Status</Label>
           <Select value={status} onValueChange={setStatus}>
@@ -63,7 +68,14 @@ export function TimesheetsFilter({
         </div>
         <div>
           <Label className="mb-1 block">Client</Label>
-          <Select value={clientId} onValueChange={setClientId}>
+          <Select
+            value={clientId}
+            onValueChange={(v) => {
+              setClientId(v);
+              // Drop a chosen task the new client doesn't have.
+              if (task && !tasks.some((t) => t.taskId === task && t.clientIds.includes(Number(v)))) setTask("");
+            }}
+          >
             <SelectTrigger><SelectValue placeholder="Any client" /></SelectTrigger>
             <SelectContent>
               {clients.map((c) => (
@@ -82,6 +94,19 @@ export function TimesheetsFilter({
               {users.map((u) => (
                 <SelectItem key={u.id} value={u.id.toString()}>
                   {u.name} <span className="font-mono text-xs ml-2 text-slate-500">{u.employeeCode}</span>
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+        <div>
+          <Label className="mb-1 block">Task</Label>
+          <Select value={task} onValueChange={setTask}>
+            <SelectTrigger><SelectValue placeholder="Any task" /></SelectTrigger>
+            <SelectContent>
+              {clientTasks.map((t) => (
+                <SelectItem key={t.taskId} value={t.taskId}>
+                  <span className="font-mono text-xs mr-2">{t.taskId}</span>{t.taskName}
                 </SelectItem>
               ))}
             </SelectContent>
