@@ -13,6 +13,7 @@ type Search = {
   status?: string;
   clientId?: string;
   userId?: string;
+  task?: string; // Task code (Task.taskId), so one SOW task matches across Activities
   from?: string;
   to?: string;
   query?: string;
@@ -27,6 +28,7 @@ export default async function ManagerTimesheetsPage({ searchParams }: { searchPa
   if (searchParams.status && searchParams.status !== "DRAFT") where.status = searchParams.status;
   if (searchParams.clientId) where.clientId = parseInt(searchParams.clientId, 10);
   if (searchParams.userId) where.userId = parseInt(searchParams.userId, 10);
+  if (searchParams.task) where.task = { taskId: searchParams.task };
   if (searchParams.query === "open") where.query = { status: "OPEN" };
   if (searchParams.query === "resolved") where.query = { status: "RESOLVED" };
   if (searchParams.query === "mine") {
@@ -39,7 +41,7 @@ export default async function ManagerTimesheetsPage({ searchParams }: { searchPa
     if (searchParams.to) where.date.lte = new Date(searchParams.to);
   }
 
-  const [rows, clients, users] = await Promise.all([
+  const [rows, clients, users, tasks] = await Promise.all([
     prisma.timesheet.findMany({
       where,
       include: {
@@ -55,7 +57,17 @@ export default async function ManagerTimesheetsPage({ searchParams }: { searchPa
     }),
     prisma.master.findMany({ where: { type: "CLIENT" }, orderBy: { code: "asc" } }),
     prisma.user.findMany({ orderBy: { name: "asc" } }),
+    prisma.task.findMany({ select: { taskId: true, taskName: true, activity: { select: { clientId: true } } }, orderBy: { taskId: "asc" } }),
   ]);
+
+  // One option per task code, with the clients whose Activities have it (the
+  // filter narrows the list to the selected client).
+  const taskOptions = new Map<string, { taskId: string; taskName: string; clientIds: number[] }>();
+  for (const t of tasks) {
+    const o = taskOptions.get(t.taskId) ?? { taskId: t.taskId, taskName: t.taskName, clientIds: [] };
+    if (!o.clientIds.includes(t.activity.clientId)) o.clientIds.push(t.activity.clientId);
+    taskOptions.set(t.taskId, o);
+  }
 
   const totalHours = rows.reduce((s, r) => s + Number(r.hours), 0);
 
@@ -94,7 +106,7 @@ export default async function ManagerTimesheetsPage({ searchParams }: { searchPa
 
         <TimesheetsFilter
           clients={clients.map((c) => ({ id: c.id, clientCode: c.code, clientName: c.description ?? c.code }))}
-          users={users} initial={searchParams} />
+          users={users} tasks={[...taskOptions.values()]} initial={searchParams} />
 
         <ManagerTimesheetsTable rows={data} canApprove={access.perms.has("timesheets.approve")} />
       </div>
