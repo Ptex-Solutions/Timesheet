@@ -101,6 +101,7 @@ export function ContractEditor({
   const rowAmount4 = (r: { ratePerHour: string; hours: string }) => h100(r.ratePerHour) * h100(r.hours);
   const roleHours100 = rates.reduce((sum, r) => sum + h100(r.hours), BigInt(0));
   const roleHoursTotal = formatScaled(roleHours100, 2);
+  const roleRateTotal = formatScaled(rates.reduce((sum, r) => sum + h100(r.ratePerHour), BigInt(0)), 2);
   const roleAmountTotal = formatScaled(rates.reduce((sum, r) => sum + rowAmount4(r), BigInt(0)), 4);
   const isMilestoneType = type === "MILESTONE";
   const [busy, setBusy] = useState<null | "save" | "activate" | "close" | "reopen" | "delete">(null);
@@ -626,15 +627,6 @@ export function ContractEditor({
                 <TableCell className="text-right">
                   <Input
                     inputMode="decimal"
-                    value={r.ratePerHour}
-                    disabled={readOnly}
-                    onChange={(e) => updateRate(r.key, { ratePerHour: e.target.value })}
-                    className={cn("text-right tabular-nums ml-auto w-40", !isValidDecimal2(r.ratePerHour) && "border-red-500")}
-                  />
-                </TableCell>
-                <TableCell className="text-right">
-                  <Input
-                    inputMode="decimal"
                     aria-label="Role hours"
                     value={r.hours}
                     disabled={readOnly}
@@ -642,6 +634,16 @@ export function ContractEditor({
                     className={cn("text-right tabular-nums ml-auto w-32", !isValidDecimal2(r.hours) && "border-red-500")}
                   />
                 </TableCell>
+                <TableCell className="text-right">
+                  <Input
+                    inputMode="decimal"
+                    value={r.ratePerHour}
+                    disabled={readOnly}
+                    onChange={(e) => updateRate(r.key, { ratePerHour: e.target.value })}
+                    className={cn("text-right tabular-nums ml-auto w-40", !isValidDecimal2(r.ratePerHour) && "border-red-500")}
+                  />
+                </TableCell>
+                
                 <TableCell className="text-right tabular-nums font-medium">{formatMoney(formatScaled(rowAmount4(r), 4))}</TableCell>
                 <TableCell className="font-mono text-xs text-slate-600">{currency || "—"}</TableCell>
                 {!readOnly && (
@@ -655,8 +657,9 @@ export function ContractEditor({
             ))}
             {rates.length > 0 && (
               <TableRow className="bg-slate-50 font-semibold text-navy">
-                <TableCell colSpan={2}>Total</TableCell>
+                <TableCell colSpan={1}>Total</TableCell>
                 <TableCell className="text-right tabular-nums pr-7">{roleHoursTotal}</TableCell>
+                <TableCell className="text-right tabular-nums pr-7">{roleRateTotal}</TableCell>
                 <TableCell className="text-right tabular-nums">{money(roleAmountTotal)}</TableCell>
                 <TableCell colSpan={readOnly ? 1 : 2} />
               </TableRow>
