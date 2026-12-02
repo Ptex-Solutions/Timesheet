@@ -317,6 +317,21 @@ model Timesheet {
   @@index([activityId])
 }
 
+// What a sandbox was created from (its rows live in SandboxEntry by label).
+// Sandboxes made before this table existed have no row here.
+model SandboxSession {
+  id           Int      @id @default(autoincrement())
+  label        String   @unique
+  clientId     Int
+  contractIds  Json // selected contract ids; [] = all of the client's contracts
+  activityId   Int?
+  taskMasterId Int?
+  dateFrom     DateTime
+  dateTo       DateTime
+  createdById  Int
+  createdAt    DateTime @default(now())
+}
+
 model SandboxEntry {
   id          Int        @id @default(autoincrement())
   originalId  Int?

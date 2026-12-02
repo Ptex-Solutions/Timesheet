@@ -44,23 +44,24 @@ export async function POST(req: NextRequest) {
   if (json instanceof NextResponse) return json;
   const parsed = sandboxCreateSchema.safeParse(json.body);
   if (!parsed.success) return NextResponse.json({ error: "Invalid input", details: parsed.error.flatten() }, { status: 400 });
-  const { sandboxLabel, clientId, dateFrom, dateTo, contractId, activityId, taskMasterId, dryRun } = parsed.data;
+  const { sandboxLabel, clientId, dateFrom, dateTo, activityId, taskMasterId, dryRun } = parsed.data;
+  const contractIds = [...new Set(parsed.data.contractIds ?? [])];
 
   // The optional filters must agree with the client (and each other), so a
   // stale form can't silently produce an empty or unrelated sandbox.
-  const [client, contract, activity] = await Promise.all([
+  const [client, contracts, activity] = await Promise.all([
     prisma.master.findUnique({ where: { id: clientId } }),
-    contractId ? prisma.contract.findUnique({ where: { id: contractId } }) : null,
+    contractIds.length ? prisma.contract.findMany({ where: { id: { in: contractIds } }, select: { clientId: true } }) : [],
     activityId ? prisma.activity.findUnique({ where: { id: activityId } }) : null,
   ]);
   if (!client || client.type !== "CLIENT") return badRequest("Unknown client");
-  if (contractId && (!contract || contract.clientId !== clientId)) {
-    return badRequest("Contract does not belong to the selected client");
+  if (contracts.length !== contractIds.length || contracts.some((c) => c.clientId !== clientId)) {
+    return badRequest("A selected contract does not belong to the selected client");
   }
   if (activityId) {
     if (!activity || activity.clientId !== clientId) return badRequest("Activity does not belong to the selected client");
-    if (contractId && activity.contractId !== contractId) {
-      return badRequest("Activity does not belong to the selected contract");
+    if (contractIds.length && !contractIds.includes(activity.contractId ?? -1)) {
+      return badRequest("Activity does not belong to the selected contracts");
     }
   }
   if (taskMasterId) {
@@ -73,7 +74,7 @@ export async function POST(req: NextRequest) {
     status: { in: ["SUBMITTED", "APPROVED"] },
     clientId,
     ...(activityId ? { activityId } : {}),
-    ...(contractId ? { activity: { contractId } } : {}),
+    ...(contractIds.length ? { activity: { contractId: { in: contractIds } } } : {}),
     ...(taskMasterId ? { task: { contractTask: { taskMasterId } } } : {}),
   };
 
@@ -86,13 +87,22 @@ export async function POST(req: NextRequest) {
   }
 
   if (!sandboxLabel) return badRequest("Sandbox label is required");
-  const existing = await prisma.sandboxEntry.findFirst({ where: { sandboxLabel } });
+  const existing =
+    (await prisma.sandboxEntry.findFirst({ where: { sandboxLabel } })) ??
+    (await prisma.sandboxSession.findUnique({ where: { label: sandboxLabel } }));
   if (existing) return NextResponse.json({ error: "Sandbox label already exists" }, { status: 409 });
 
   const source = await prisma.timesheet.findMany({ where });
   if (!source.length) return badRequest("No submitted or approved timesheets match these filters");
 
-  const created = await prisma.sandboxEntry.createMany({
+  const created = await prisma.$transaction(async (tx) => {
+    await tx.sandboxSession.create({
+      data: {
+        label: sandboxLabel, clientId, contractIds, activityId: activityId ?? null, taskMasterId: taskMasterId ?? null,
+        dateFrom: new Date(dateFrom), dateTo: new Date(dateTo), createdById: user.id,
+      },
+    });
+    return tx.sandboxEntry.createMany({
     data: source.map((t) => ({
       originalId: t.id,
       userId: t.userId,
@@ -109,6 +119,7 @@ export async function POST(req: NextRequest) {
       sat: t.sat, sun: t.sun, mon: t.mon, tue: t.tue, wed: t.wed, thu: t.thu, fri: t.fri,
       sandboxLabel,
     })),
+    });
   });
 
   await audit({
@@ -116,7 +127,7 @@ export async function POST(req: NextRequest) {
     action: "create",
     entity: "Sandbox",
     entityId: sandboxLabel,
-    meta: { rowsCloned: created.count, dateFrom, dateTo, clientId, contractId, activityId, taskMasterId },
+    meta: { rowsCloned: created.count, dateFrom, dateTo, clientId, contractIds, activityId, taskMasterId },
   });
 
   return NextResponse.json({ data: { sandboxLabel, rows: created.count } }, { status: 201 });
@@ -146,7 +157,6 @@ export async function PUT(req: NextRequest) {
       minutes: Math.round((v.hours ?? Number(existing.hours)) * 60),
       type: v.type ?? existing.type,
       managerNote: v.managerNote ?? existing.managerNote,
-      isModified: true,
     };
     if (v.userId) data.userId = Number(v.userId);
     if (v.clientId != null || v.activityId != null || v.taskId != null) {
@@ -171,9 +181,30 @@ export async function PUT(req: NextRequest) {
       data.date = d;
       data.weekNo = isoYearWeek(d).week;
       data.weekLabel = weekLabelForDate(d);
-      data.sat = 0; data.sun = 0; data.mon = 0; data.tue = 0; data.wed = 0; data.thu = 0; data.fri = 0;
-      (data as any)[weekdayKey(d)] = data.hours;
     }
+    // Day columns follow the final date and hours (also when only hours change).
+    const finalDate: Date = data.date ?? existing.date;
+    data.sat = 0; data.sun = 0; data.mon = 0; data.tue = 0; data.wed = 0; data.thu = 0; data.fri = 0;
+    (data as any)[weekdayKey(finalDate)] = data.hours;
+
+    // "Modified" = differs from the real timesheet it was cloned from, so
+    // editing a row back to its original values clears the flag. The admin
+    // note is sandbox-only and doesn't count. Added rows / rows whose original
+    // is gone stay modified.
+    const original = existing.originalId && !existing.isAdded
+      ? await prisma.timesheet.findUnique({ where: { id: existing.originalId } })
+      : null;
+    const next = { ...existing, ...data };
+    data.isModified = original
+      ? next.userId !== original.userId ||
+        next.clientId !== original.clientId ||
+        next.activityId !== original.activityId ||
+        next.taskId !== original.taskId ||
+        finalDate.toISOString().slice(0, 10) !== original.date.toISOString().slice(0, 10) ||
+        Number(next.hours) !== Number(original.hours) ||
+        next.description !== original.description ||
+        next.type !== original.type
+      : true;
     const updated = await prisma.sandboxEntry.update({ where: { id }, data });
     await audit({ userId: user.id, action: "update", entity: "SandboxEntry", entityId: id });
     return NextResponse.json({ data: updated });
@@ -215,6 +246,21 @@ export async function PUT(req: NextRequest) {
   return NextResponse.json({ data: created }, { status: 201 });
 }
 
+// Undo a soft-delete: { id } → the row is active in the sandbox again.
+export async function PATCH(req: NextRequest) {
+  const access = await requirePermission("sandbox.delete");
+  if (access instanceof NextResponse) return access;
+  const json = await readJsonBody(req);
+  if (json instanceof NextResponse) return json;
+  const id = parseId(json.body?.id);
+  if (!id) return badRequest("Invalid id");
+  const row = await prisma.sandboxEntry.findUnique({ where: { id }, select: { isDeleted: true } });
+  if (!row) return NextResponse.json({ error: "Not found" }, { status: 404 });
+  await prisma.sandboxEntry.update({ where: { id }, data: { isDeleted: false } });
+  await audit({ userId: access.user.id, action: "restore", entity: "SandboxEntry", entityId: id });
+  return NextResponse.json({ ok: true });
+}
+
 export async function DELETE(req: NextRequest) {
   const access = await requirePermission("sandbox.delete");
   if (access instanceof NextResponse) return access;
@@ -228,7 +274,10 @@ export async function DELETE(req: NextRequest) {
     return NextResponse.json({ ok: true });
   }
   if (label) {
-    const result = await prisma.sandboxEntry.deleteMany({ where: { sandboxLabel: label } });
+    const [result] = await prisma.$transaction([
+      prisma.sandboxEntry.deleteMany({ where: { sandboxLabel: label } }),
+      prisma.sandboxSession.deleteMany({ where: { label } }),
+    ]);
     await audit({ userId: user.id, action: "purge", entity: "Sandbox", entityId: label, meta: { rows: result.count } });
     return NextResponse.json({ ok: true, removed: result.count });
   }

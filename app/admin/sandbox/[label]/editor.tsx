@@ -13,8 +13,10 @@ import {
   ShieldAlert,
   GitCompare,
   X,
+  Check,
   CheckCircle2,
   ArrowRightLeft,
+  BarChart3,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
@@ -35,6 +37,7 @@ import {
 } from "@/components/ui/dialog";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { formatDate } from "@/lib/utils";
+import { SandboxAnalyse } from "./analyse";
 
 type User = { id: number; name: string; employeeCode: string };
 type Client = {
@@ -95,11 +98,26 @@ export function SandboxEditor({
     return { total, count: entries.length };
   }, [entries]);
 
+  // No confirm: a deleted row stays in the table (red, struck through) and
+  // can be restored with Undo.
   async function softDelete(id: number) {
-    if (!confirm("Soft-delete this row from the sandbox? Original timesheet stays untouched.")) return;
     const r = await fetch(`/api/sandbox?id=${id}`, { method: "DELETE" });
     if (r.ok) {
-      toast.success("Row removed from sandbox");
+      toast.success("Row deleted from sandbox", { action: { label: "Undo", onClick: () => restore(id) } });
+      qc.invalidateQueries({ queryKey: ["sandbox", label] });
+    } else {
+      toast.error("Failed");
+    }
+  }
+
+  async function restore(id: number) {
+    const r = await fetch("/api/sandbox", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id }),
+    });
+    if (r.ok) {
+      toast.success("Row restored");
       qc.invalidateQueries({ queryKey: ["sandbox", label] });
     } else {
       toast.error("Failed");
@@ -128,6 +146,9 @@ export function SandboxEditor({
         <div className="flex items-center justify-between mb-2">
           <TabsList>
             <TabsTrigger value="rows">Rows ({entries.length})</TabsTrigger>
+            <TabsTrigger value="analyse">
+              <BarChart3 className="h-3.5 w-3.5 mr-1" /> Analyse
+            </TabsTrigger>
             <TabsTrigger value="diff">
               <GitCompare className="h-3.5 w-3.5 mr-1" /> Diff
             </TabsTrigger>
@@ -152,7 +173,7 @@ export function SandboxEditor({
         </div>
 
         <TabsContent value="rows">
-          <Card className="overflow-hidden">
+          <Card className="overflow-x-auto">
             {isLoading ? (
               <div className="p-12 text-center text-slate-400">
                 <Loader2 className="h-5 w-5 animate-spin mx-auto" />
@@ -174,10 +195,45 @@ export function SandboxEditor({
                   </tr>
                 </thead>
                 <tbody>
-                  {entries.length === 0 && (
+                  {(data ?? []).length === 0 && (
                     <tr><td colSpan={10} className="text-center py-12 text-slate-400">No rows in this sandbox.</td></tr>
                   )}
-                  {entries.map((e) => (
+                  {(data ?? []).map((e) =>
+                    e.isDeleted ? (
+                      <tr key={e.id} className="bg-red-50/70 text-red-700/80 hover:bg-red-50">
+                        <td className="line-through decoration-red-400">{formatDate(e.date)}</td>
+                        <td className="line-through decoration-red-400">
+                          <p className="font-medium">{e.user?.name}</p>
+                          <p className="text-xs font-mono">{e.user?.employeeCode}</p>
+                        </td>
+                        <td className="line-through decoration-red-400 font-mono text-xs">{e.client?.code}</td>
+                        <td className="line-through decoration-red-400 font-mono text-xs">{e.activity?.activityId}</td>
+                        <td className="line-through decoration-red-400 font-mono text-xs">{e.task?.taskId}</td>
+                        <td className="line-through decoration-red-400 max-w-xs truncate">{e.description}</td>
+                        <td className="line-through decoration-red-400 text-right font-semibold tabular-nums">{Number(e.hours).toFixed(2)}</td>
+                        <td className="line-through decoration-red-400 text-xs">{e.type}</td>
+                        <td><Badge variant="danger">Deleted</Badge></td>
+                        <td className="text-right">
+                          {canDelete && (
+                            <Button size="sm" variant="ghost" className="text-red-700 hover:bg-red-100" onClick={() => restore(e.id)} disabled={!!editing}>
+                              <Undo2 className="h-3.5 w-3.5" /> Undo
+                            </Button>
+                          )}
+                        </td>
+                      </tr>
+                    ) : editing?.id === e.id ? (
+                      <InlineEditRow
+                        key={e.id}
+                        label={label}
+                        entry={e}
+                        users={users}
+                        clients={clients}
+                        onDone={(saved) => {
+                          setEditing(null);
+                          if (saved) qc.invalidateQueries({ queryKey: ["sandbox", label] });
+                        }}
+                      />
+                    ) : (
                     <tr
                       key={e.id}
                       className={
@@ -188,19 +244,39 @@ export function SandboxEditor({
                           : ""
                       }
                     >
-                      <td>{formatDate(e.date)}</td>
+                      <td>
+                        {formatDate(e.date)}
+                        <Was o={e.original} changed={(o) => o.date.slice(0, 10) !== e.date.slice(0, 10)} show={(o) => formatDate(o.date)} />
+                      </td>
                       <td>
                         <p className="font-medium">{e.user?.name}</p>
                         <p className="text-xs text-slate-500 font-mono">{e.user?.employeeCode}</p>
+                        <Was o={e.original} changed={(o) => o.userId !== e.userId} show={(o) => o.user.name} />
                       </td>
-                      <td><span className="font-mono text-xs">{e.client?.code}</span></td>
-                      <td className="font-mono text-xs">{e.activity?.activityId}</td>
+                      <td>
+                        <span className="font-mono text-xs">{e.client?.code}</span>
+                        <Was o={e.original} changed={(o) => o.clientId !== e.clientId} show={(o) => o.client.code} mono />
+                      </td>
+                      <td className="font-mono text-xs">
+                        {e.activity?.activityId}
+                        <Was o={e.original} changed={(o) => o.activityId !== e.activityId} show={(o) => o.activity.activityId} mono />
+                      </td>
                       <td>
                         <p className="font-mono text-xs">{e.task?.taskId}</p>
+                        <Was o={e.original} changed={(o) => o.taskId !== e.taskId} show={(o) => o.task.taskId} mono />
                       </td>
-                      <td className="max-w-xs truncate">{e.description}</td>
-                      <td className="text-right font-semibold tabular-nums">{Number(e.hours).toFixed(2)}</td>
-                      <td className="text-xs">{e.type}</td>
+                      <td className="max-w-xs">
+                        <p className="truncate">{e.description}</p>
+                        <Was o={e.original} changed={(o) => o.description !== e.description} show={(o) => o.description} truncate />
+                      </td>
+                      <td className="text-right font-semibold tabular-nums">
+                        {Number(e.hours).toFixed(2)}
+                        <Was o={e.original} changed={(o) => Number(o.hours) !== Number(e.hours)} show={(o) => Number(o.hours).toFixed(2)} />
+                      </td>
+                      <td className="text-xs">
+                        {e.type}
+                        <Was o={e.original} changed={(o) => o.type !== e.type} show={(o) => o.type} />
+                      </td>
                       <td>
                         {e.isAdded ? <Badge variant="success">Added</Badge>
                           : e.isModified ? <Badge variant="warning">Modified</Badge>
@@ -209,7 +285,7 @@ export function SandboxEditor({
                       <td className="text-right">
                         <div className="flex items-center justify-end gap-1">
                           {canEdit && (
-                            <Button size="icon" variant="ghost" onClick={() => setEditing(e)}>
+                            <Button size="icon" variant="ghost" title="Edit in place" onClick={() => setEditing(e)} disabled={!!editing}>
                               <Pencil className="h-3.5 w-3.5" />
                             </Button>
                           )}
@@ -221,11 +297,16 @@ export function SandboxEditor({
                         </div>
                       </td>
                     </tr>
-                  ))}
+                    )
+                  )}
                 </tbody>
               </table>
             )}
           </Card>
+        </TabsContent>
+
+        <TabsContent value="analyse">
+          <SandboxAnalyse label={label} />
         </TabsContent>
 
         <TabsContent value="diff">
@@ -252,15 +333,12 @@ export function SandboxEditor({
         </TabsContent>
       </Tabs>
 
-      {(editing || adding) && (
+      {adding && (
         <EntryDialog
           label={label}
-          entry={editing ?? undefined}
-          mode={adding ? "create" : "edit"}
           users={users}
           clients={clients}
           onClose={() => {
-            setEditing(null);
             setAdding(false);
             qc.invalidateQueries({ queryKey: ["sandbox", label] });
           }}
@@ -274,6 +352,33 @@ export function SandboxEditor({
         />
       )}
     </>
+  );
+}
+
+// Old value of a modified row's field, struck through under the new one.
+// Renders nothing when there is no original or the field is unchanged.
+function Was({
+  o,
+  changed,
+  show,
+  mono,
+  truncate,
+}: {
+  o: any;
+  changed: (o: any) => boolean;
+  show: (o: any) => string;
+  mono?: boolean;
+  truncate?: boolean;
+}) {
+  if (!o || !changed(o)) return null;
+  const old = show(o);
+  return (
+    <p
+      title={`Was: ${old}`}
+      className={`text-[11px] font-normal text-red-500/80 line-through decoration-red-400/70 ${mono ? "font-mono" : ""} ${truncate ? "truncate" : ""}`}
+    >
+      {old}
+    </p>
   );
 }
 
@@ -321,21 +426,10 @@ function DiffSection({ title, tone, rows }: { title: string; tone: "emerald" | "
   );
 }
 
-function EntryDialog({
-  label,
-  entry,
-  mode,
-  users,
-  clients,
-  onClose,
-}: {
-  label: string;
-  entry?: Entry;
-  mode: "create" | "edit";
-  users: User[];
-  clients: Client[];
-  onClose: () => void;
-}) {
+// Form state + save for one sandbox row; shared by the Add dialog and the
+// inline edit row so both validate and save the same way.
+function useEntryForm(label: string, clients: Client[], entry: Entry | undefined, onSaved: () => void) {
+  const mode: "create" | "edit" = entry ? "edit" : "create";
   const [date, setDate] = useState<string>(entry?.date?.slice?.(0, 10) ?? new Date().toISOString().slice(0, 10));
   const [userId, setUserId] = useState<number | null>(entry?.userId ?? null);
   const [clientId, setClientId] = useState<number | null>(entry?.clientId ?? null);
@@ -397,11 +491,148 @@ function EntryDialog({
         return;
       }
       toast.success(mode === "create" ? "Row added to sandbox" : "Row updated");
-      onClose();
+      onSaved();
     } finally {
       setBusy(false);
     }
   }
+
+  return {
+    mode, date, setDate, userId, setUserId, clientId, activitySelId, taskId, setTaskId, hours, setHours,
+    description, setDescription, type, setType, typeMasters, managerNote, setManagerNote, busy,
+    activities, tasks, activityType, save,
+    pickClient: (id: number) => { setClientId(id); setActivitySelId(null); setTaskId(null); },
+    pickActivity: (id: number) => { setActivitySelId(id); setTaskId(null); },
+  };
+}
+
+// The table row in edit mode: same columns as the read-only row.
+function InlineEditRow({
+  label,
+  entry,
+  users,
+  clients,
+  onDone,
+}: {
+  label: string;
+  entry: Entry;
+  users: User[];
+  clients: Client[];
+  onDone: (saved: boolean) => void;
+}) {
+  const f = useEntryForm(label, clients, entry, () => onDone(true));
+  const sel = "h-8 text-xs";
+  return (
+    <tr
+      className="bg-sky-50/60 align-top"
+      onKeyDown={(e) => {
+        if (e.key === "Escape") onDone(false);
+        if (e.key === "Enter" && (e.target as HTMLElement).tagName === "INPUT") f.save();
+      }}
+    >
+      <td><DatePicker size="sm" className="w-36" value={f.date} onChange={f.setDate} /></td>
+      <td>
+        <Select value={f.userId?.toString() ?? ""} onValueChange={(v) => f.setUserId(parseInt(v, 10))}>
+          <SelectTrigger className={`${sel} w-40`} aria-label="Employee"><SelectValue placeholder="Employee" /></SelectTrigger>
+          <SelectContent>
+            {users.map((u) => (
+              <SelectItem key={u.id} value={u.id.toString()}>
+                {u.name} <span className="font-mono text-xs ml-2 text-slate-500">{u.employeeCode}</span>
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </td>
+      <td>
+        <Select value={f.clientId?.toString() ?? ""} onValueChange={(v) => f.pickClient(parseInt(v, 10))}>
+          <SelectTrigger className={`${sel} w-28`} aria-label="Client"><SelectValue placeholder="Client" /></SelectTrigger>
+          <SelectContent>
+            {clients.map((c) => (
+              <SelectItem key={c.id} value={c.id.toString()}>
+                <span className="font-mono text-xs mr-2">{c.clientCode}</span>{c.clientName}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </td>
+      <td>
+        <Select value={f.activitySelId?.toString() ?? ""} onValueChange={(v) => f.pickActivity(parseInt(v, 10))} disabled={!f.clientId}>
+          <SelectTrigger className={`${sel} w-44`} aria-label="Activity"><SelectValue placeholder="Activity" /></SelectTrigger>
+          <SelectContent>
+            {f.activities.map((a) => (
+              <SelectItem key={a.id} value={a.id.toString()}>
+                <span className="font-mono text-xs mr-2">{a.activityId}</span>{a.description}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </td>
+      <td>
+        <Select value={f.taskId?.toString() ?? ""} onValueChange={(v) => f.setTaskId(parseInt(v, 10))} disabled={!f.activitySelId}>
+          <SelectTrigger className={`${sel} w-36`} aria-label="Task"><SelectValue placeholder="Task" /></SelectTrigger>
+          <SelectContent>
+            {f.tasks.map((t) => (
+              <SelectItem key={t.id} value={t.id.toString()}>
+                <span className="font-mono text-xs mr-2">{t.taskId}</span>{t.taskName}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </td>
+      <td className="space-y-1">
+        <Input className="h-8 text-xs min-w-[200px]" aria-label="Description" value={f.description} onChange={(e) => f.setDescription(e.target.value)} />
+        <Input className="h-7 text-[11px] min-w-[200px]" aria-label="Admin note (private)" placeholder="Admin note (private, optional)" value={f.managerNote} onChange={(e) => f.setManagerNote(e.target.value)} />
+      </td>
+      <td>
+        <Input
+          type="number" step="0.5" min="0" max="10" aria-label="Hours"
+          className="h-8 w-20 text-right text-xs tabular-nums ml-auto"
+          value={f.hours}
+          onChange={(e) => f.setHours(parseFloat(e.target.value) || 0)}
+        />
+      </td>
+      <td>
+        <Select value={f.type} onValueChange={f.setType}>
+          <SelectTrigger className={`${sel} w-28`} aria-label="Type"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value={FROM_ACTIVITY}>
+              {f.activityType ? `${f.activityType} (from activity)` : "(from activity)"}
+            </SelectItem>
+            {(f.typeMasters ?? []).map((t) => <SelectItem key={t.id} value={t.code}>{t.code}</SelectItem>)}
+          </SelectContent>
+        </Select>
+      </td>
+      <td><Badge variant="info">Editing</Badge></td>
+      <td className="text-right">
+        <div className="flex items-center justify-end gap-1">
+          <Button size="icon" variant="ghost" className="text-emerald-600 hover:bg-emerald-50" title="Save (Enter)" onClick={f.save} disabled={f.busy}>
+            {f.busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
+          </Button>
+          <Button size="icon" variant="ghost" title="Cancel (Esc)" onClick={() => onDone(false)} disabled={f.busy}>
+            <X className="h-3.5 w-3.5" />
+          </Button>
+        </div>
+      </td>
+    </tr>
+  );
+}
+
+function EntryDialog({
+  label,
+  users,
+  clients,
+  onClose,
+}: {
+  label: string;
+  users: User[];
+  clients: Client[];
+  onClose: () => void;
+}) {
+  const {
+    mode, date, setDate, userId, setUserId, clientId, activitySelId, taskId, setTaskId, hours, setHours,
+    description, setDescription, type, setType, typeMasters, managerNote, setManagerNote, busy,
+    activities, tasks, activityType, save, pickClient, pickActivity,
+  } = useEntryForm(label, clients, undefined, onClose);
 
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
@@ -454,7 +685,7 @@ function EntryDialog({
 
           <div className="space-y-2">
             <Label>Client</Label>
-            <Select value={clientId?.toString() ?? ""} onValueChange={(v) => { setClientId(parseInt(v, 10)); setActivitySelId(null); setTaskId(null); }}>
+            <Select value={clientId?.toString() ?? ""} onValueChange={(v) => pickClient(parseInt(v, 10))}>
               <SelectTrigger><SelectValue placeholder="Pick client" /></SelectTrigger>
               <SelectContent>
                 {clients.map((c) => (
@@ -468,7 +699,7 @@ function EntryDialog({
 
           <div className="space-y-2">
             <Label>Activity</Label>
-            <Select value={activitySelId?.toString() ?? ""} onValueChange={(v) => { setActivitySelId(parseInt(v, 10)); setTaskId(null); }} disabled={!clientId}>
+            <Select value={activitySelId?.toString() ?? ""} onValueChange={(v) => pickActivity(parseInt(v, 10))} disabled={!clientId}>
               <SelectTrigger><SelectValue placeholder="Pick activity" /></SelectTrigger>
               <SelectContent>
                 {activities.map((a) => (
