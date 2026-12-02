@@ -85,8 +85,8 @@ export const userSchema = z.object({
 
 const isoDate = z.string().refine((s) => !Number.isNaN(Date.parse(s)), "Invalid date");
 
-// New sandbox: which real timesheets to clone. Client is required; contract,
-// activity and task (a TASK master, i.e. the SOW task across activities)
+// New sandbox: which real timesheets to clone. Client is required; contracts
+// (any number of them), activity and task (a TASK master, i.e. the SOW task across activities)
 // narrow it further. `dryRun` only counts the matches.
 export const sandboxCreateSchema = z
   .object({
@@ -94,7 +94,7 @@ export const sandboxCreateSchema = z
     clientId: z.coerce.number().int().positive(),
     dateFrom: isoDate,
     dateTo: isoDate,
-    contractId: z.coerce.number().int().positive().optional().nullable(),
+    contractIds: z.array(z.coerce.number().int().positive()).max(100).optional(),
     activityId: z.coerce.number().int().positive().optional().nullable(),
     taskMasterId: z.coerce.number().int().positive().optional().nullable(),
     dryRun: z.boolean().optional(),

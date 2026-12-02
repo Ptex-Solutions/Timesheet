@@ -2,13 +2,15 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Loader2, Search } from "lucide-react";
+import { ChevronDown, Loader2, Search } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { DatePicker } from "@/components/ui/date-picker";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Checkbox } from "@/components/ui/checkbox";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 
 type Brief = { id: number; code: string; description: string | null };
 type ContractOpt = Brief & { clientId: number; status: string; tasks: Brief[] };
@@ -31,7 +33,8 @@ export function NewSandboxForm({
   const [clientId, setClientId] = useState("");
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
-  const [contractId, setContractId] = useState(ALL);
+  // Selected contracts; empty = all of the client's contracts.
+  const [contractIds, setContractIds] = useState<number[]>([]);
   const [activityId, setActivityId] = useState(ALL);
   const [taskId, setTaskId] = useState(ALL);
   const [busy, setBusy] = useState(false);
@@ -45,28 +48,29 @@ export function NewSandboxForm({
   const clientActivities = useMemo(
     () =>
       activities.filter(
-        (a) => String(a.clientId) === clientId && (contractId === ALL || String(a.contractId) === contractId)
+        (a) =>
+          String(a.clientId) === clientId && (contractIds.length === 0 || contractIds.includes(a.contractId ?? -1))
       ),
-    [activities, clientId, contractId]
+    [activities, clientId, contractIds]
   );
   const taskOptions = useMemo(() => {
     const act = activities.find((a) => String(a.id) === activityId);
     const scope =
-      contractId !== ALL
-        ? clientContracts.filter((c) => String(c.id) === contractId)
+      contractIds.length
+        ? clientContracts.filter((c) => contractIds.includes(c.id))
         : act
           ? clientContracts.filter((c) => c.id === act.contractId)
           : clientContracts;
     const seen = new Map<number, Brief>();
     for (const c of scope) for (const t of c.tasks) seen.set(t.id, t);
     return [...seen.values()].sort((a, b) => a.code.localeCompare(b.code));
-  }, [activities, activityId, clientContracts, contractId]);
+  }, [activities, activityId, clientContracts, contractIds]);
 
   const filters = () => ({
     clientId: Number(clientId),
     dateFrom: from,
     dateTo: to,
-    contractId: contractId === ALL ? null : Number(contractId),
+    contractIds,
     activityId: activityId === ALL ? null : Number(activityId),
     taskMasterId: taskId === ALL ? null : Number(taskId),
   });
@@ -96,7 +100,7 @@ export function NewSandboxForm({
       ctrl.abort();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [clientId, from, to, contractId, activityId, taskId]);
+  }, [clientId, from, to, contractIds, activityId, taskId]);
 
   async function submit() {
     if (!name.trim()) return void toast.error("Sandbox label is required");
@@ -136,7 +140,7 @@ export function NewSandboxForm({
             value={clientId || undefined}
             onValueChange={(v) => {
               setClientId(v);
-              setContractId(ALL);
+              setContractIds([]);
               setActivityId(ALL);
               setTaskId(ALL);
             }}
@@ -167,29 +171,59 @@ export function NewSandboxForm({
         <p className="text-xs font-medium text-slate-500">Optional filters</p>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div className="space-y-2">
-            <Label>Contract</Label>
-            <Select
-              value={contractId}
-              disabled={!clientId}
-              onValueChange={(v) => {
-                setContractId(v);
-                setActivityId(ALL);
-                setTaskId(ALL);
-              }}
-            >
-              <SelectTrigger>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value={ALL}>All contracts</SelectItem>
-                {clientContracts.map((c) => (
-                  <SelectItem key={c.id} value={String(c.id)}>
-                    {c.code}
-                    {c.status !== "ACTIVE" && ` (${c.status.toLowerCase()})`}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+            <Label>Contracts</Label>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild disabled={!clientId}>
+                <button
+                  type="button"
+                  className="flex h-10 w-full items-center justify-between rounded-md border border-slate-200 bg-white px-3 text-sm disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <span className="truncate">
+                    {contractIds.length === 0
+                      ? "All contracts"
+                      : contractIds.length === 1
+                        ? clientContracts.find((c) => c.id === contractIds[0])?.code
+                        : `${contractIds.length} contracts`}
+                  </span>
+                  <ChevronDown className="h-4 w-4 opacity-50" />
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start" className="w-[--radix-dropdown-menu-trigger-width] max-h-72 overflow-y-auto">
+                {clientContracts.length === 0 && <p className="px-2 py-1.5 text-xs text-slate-500">No contracts for this client</p>}
+                {clientContracts.map((c) => {
+                  const on = contractIds.includes(c.id);
+                  return (
+                    <DropdownMenuItem
+                      key={c.id}
+                      // Keep the menu open so several contracts can be ticked.
+                      onSelect={(e) => {
+                        e.preventDefault();
+                        setContractIds((ids) => (on ? ids.filter((x) => x !== c.id) : [...ids, c.id]));
+                        setActivityId(ALL);
+                        setTaskId(ALL);
+                      }}
+                      className="gap-2"
+                    >
+                      <Checkbox checked={on} tabIndex={-1} className="pointer-events-none" />
+                      <span className="font-mono text-xs">{c.code}</span>
+                      {c.status !== "ACTIVE" && <span className="text-xs text-slate-400">({c.status.toLowerCase()})</span>}
+                    </DropdownMenuItem>
+                  );
+                })}
+                {contractIds.length > 0 && (
+                  <DropdownMenuItem
+                    onSelect={() => {
+                      setContractIds([]);
+                      setActivityId(ALL);
+                      setTaskId(ALL);
+                    }}
+                    className="border-t border-slate-100 text-xs text-slate-500"
+                  >
+                    Clear selection (all contracts)
+                  </DropdownMenuItem>
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
           </div>
           <div className="space-y-2">
             <Label>Activity</Label>

@@ -9,7 +9,7 @@
     "build": "prisma generate && next build",
     "start": "next start",
     "typecheck": "tsc --noEmit",
-    "test": "node --import tsx --test lib/permissions.test.ts lib/activity-code.test.ts lib/entry-date.test.ts lib/master-types.test.ts lib/contract-calc.test.ts",
+    "test": "node --import tsx --test lib/permissions.test.ts lib/activity-code.test.ts lib/entry-date.test.ts lib/master-types.test.ts lib/contract-calc.test.ts lib/sandbox-analysis.test.ts",
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate dev",
     "prisma:push": "prisma db push",
